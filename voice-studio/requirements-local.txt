@@ -1,0 +1,6 @@
+# Free voice cloning that runs on your own computer (use Python 3.11).
+-r requirements.txt
+chatterbox-tts==0.1.7
+# Chatterbox's watermarker needs pkg_resources but does not declare it.
+# Without this pin the model fails to load.
+setuptools<81
