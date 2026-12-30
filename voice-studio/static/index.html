@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voice Studio</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='4' fill='%23ffb454'/><path d='M4 6v4M8 3v10M12 6v4' stroke='%2317191f' stroke-width='2' stroke-linecap='round'/></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <select id="projects" aria-label="Project"></select>
+  <button id="newProject">New</button>
+  <button id="renameProject">Rename</button>
+  <button id="deleteProject">Delete</button>
+  <span id="saved" role="status"></span>
+  <select id="aspect" aria-label="Frame shape">
+    <option value="9:16">9:16 Reel</option><option value="4:5">4:5 Post</option>
+    <option value="1:1">1:1 Square</option><option value="16:9">16:9 Video</option>
+  </select>
+  <button id="export" class="primary">Export video</button>
+</header>
+<main>
+  <section id="side" aria-label="Edit">
+    <nav role="tablist">
+      <button role="tab" data-tab="voices">Voices</button>
+      <button role="tab" data-tab="script">Script</button>
+      <button role="tab" data-tab="media">Media</button>
+      <button role="tab" data-tab="captions">Captions</button>
+    </nav>
+    <div id="panel" role="tabpanel"></div>
+  </section>
+  <section id="viewer" aria-label="Preview">
+    <div id="stageWrap"><div id="stage"><div id="clips"></div><div id="tag">AI-generated voice</div><div id="caption"><span></span></div></div></div>
+    <div id="transport">
+      <button id="toStart" aria-label="Go to start">⏮</button>
+      <button id="play" class="primary">Play</button>
+      <output id="clock">0:00.0 / 0:00.0</output>
+      <label>Zoom <input id="zoom" type="range" min="1" max="12" step="0.5" value="1"></label>
+    </div>
+  </section>
+</main>
+<section id="timeline" aria-label="Timeline">
+  <div id="names"><span></span><span>Clips</span><span>Voice</span><span>Music</span></div>
+  <div id="scroll"><div id="tracks">
+    <div id="ruler"></div><div id="tVisual" class="track"></div><div id="tVoice" class="track"></div><div id="tMusic" class="track"></div>
+    <div id="playhead"></div>
+  </div></div>
+</section>
+<dialog id="dialog"></dialog>
+<div id="toast" role="alert"></div>
+<script src="app.js"></script>
+</body>
+</html>
