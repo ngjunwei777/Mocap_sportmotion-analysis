@@ -23,7 +23,10 @@ pip install -r requirements-local.txt
 python -m app.main
 ```
 
-Open http://127.0.0.1:8000. The first line you generate downloads the voice model.
+Open http://127.0.0.1:8000. The first line you generate downloads the voice model:
+about 3.2 GB for English, and about 3 GB more the first time you use another language. Stay online for that first line in each.
+
+On a 4-core CPU with no GPU, a 6-second English line took about 50 seconds to generate in testing.
 
 ## Voice engines
 
