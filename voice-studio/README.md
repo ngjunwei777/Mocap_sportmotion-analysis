@@ -28,6 +28,19 @@ about 3.2 GB for English, and about 3 GB more the first time you use another lan
 
 On a 4-core CPU with no GPU, a 6-second English line took about 50 seconds to generate in testing.
 
+## Private website for a phone (Modal)
+
+`modal_app.py` hosts the app on [Modal](https://modal.com) with a GPU, behind a password. It sleeps when unused.
+`.github/workflows/deploy-voice-studio.yml` deploys it on every push that changes this folder.
+
+1. Create a Modal account and an API token.
+2. Add three repository secrets on GitHub (Settings, Secrets and variables, Actions):
+   `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, and `VOICE_STUDIO_PASSWORD` (your own choice, at least 12 characters).
+3. Run the "Deploy Voice Studio" workflow, then find the address on modal.com under Apps, voice-studio.
+
+Billing continues for about five minutes after the last use. To change the password, change the secret and deploy again;
+every device is signed out. Voices and projects are stored on the Modal volume `voice-studio-data`.
+
 ## Voice engines
 
 | | Chatterbox (this computer) | ElevenLabs |
@@ -42,9 +55,9 @@ Chatterbox adds an inaudible watermark to its audio. English uses its English mo
 ## Good to know
 
 - Projects, voices and exports are stored in `voice-studio/data/`, which git ignores. Set `VOICE_STUDIO_DATA` to move it.
-- There is no login. The server only listens on your own computer; do not expose it to the internet as it is.
+- Run on your own computer, it only accepts connections from that computer. Hosted, it requires `VOICE_STUDIO_PASSWORD`.
 - Caption timing inside a line is estimated from word length, because the engines do not report word timings.
-- HDR phone footage is not tone-mapped, so its colours can look washed out. Record in SDR if that matters.
+- HDR phone footage is converted to standard colours on import.
 - Platforms have their own rules on labelling AI audio. The corner label is on by default.
 
 ## Tests

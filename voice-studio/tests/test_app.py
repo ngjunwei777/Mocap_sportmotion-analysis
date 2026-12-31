@@ -5,9 +5,11 @@ import subprocess
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
 from conftest import ToneEngine, make
 
-from app import engines, media, store
+from app import auth, engines, media, store
 from app.models import Project, Segment, Voice
 
 
@@ -61,6 +63,43 @@ def test_other_sites_and_bad_names_are_refused(client):
     assert client.put("/api/projects/" + p["id"], json=p).status_code == 422
 
 
+def test_hosted_site_needs_the_password(client, monkeypatch):
+    monkeypatch.setattr(auth, "PASSWORD", "correct horse battery")
+    monkeypatch.setattr(auth, "_failures", [])
+    site = TestClient(client.app, base_url="https://me--voice.modal.run", follow_redirects=False)
+    assert site.get("/").headers["location"] == "/login"
+    for path in ("/api/voices", "/api/projects", "/api/status"):
+        assert site.get(path).status_code == 401
+    assert site.get("/app.js").status_code == 303
+    assert "not right" in site.post("/login", data={"password": "nope"}).text
+    assert site.get("/api/voices").status_code == 401
+    r = site.post("/login", data={"password": "correct horse battery"})
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "secure" in cookie and "samesite=strict" in cookie
+    assert site.get("/api/voices").status_code == 200
+    assert site.post("/api/projects", json={}, headers={"Sec-Fetch-Site": "same-site"}).status_code == 403
+    good = site.cookies[auth.COOKIE]
+    expiry, sign = good.split(".")
+    assert not auth.valid_session(f"{int(expiry) + 9}.{sign}") and not auth.valid_session("") and not auth.valid_session("é.é")
+    monkeypatch.setattr(auth, "PASSWORD", "changed password")
+    assert not auth.valid_session(good)
+    for _ in range(10):
+        site.post("/login", data={"password": "nope"})
+    assert site.post("/login", data={"password": "changed password"}).status_code == 429
+
+
+def test_iphone_media(client, tmp_path):
+    # A flat mid-grey HLG clip, like iPhone HDR video, and a HEIC photo.
+    hdr = make(tmp_path / "hdr.mov", "-f", "lavfi", "-i", "color=gray:s=320x240:d=1", "-pix_fmt", "yuv420p10le",
+               "-c:v", "libx265", "-x265-params", "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
+               "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc")
+    assert media.probe(hdr)["hdr"]
+    r = media.import_visual(hdr, tmp_path, "v_hdr", lambda p: None)
+    assert r["kind"] == "video" and not media.probe(tmp_path / r["file"])["hdr"]
+    Image.new("RGB", (64, 48), "red").save(tmp_path / "photo.heic")
+    assert media.import_visual(tmp_path / "photo.heic", tmp_path, "v_pic", lambda p: None)["kind"] == "image"
+
+
 def test_whole_flow(client, wait, tmp_path):
     voice = add_voice(client, speech(tmp_path)).json()
     p = client.post("/api/projects", json={"name": "Leg day!"}).json()
@@ -70,6 +109,9 @@ def test_whole_flow(client, wait, tmp_path):
     assert take["duration"] == pytest.approx(2.4, abs=0.1)
     assert wait(client.post(url + "/speak", json=ask))["result"] == take
     assert ToneEngine.calls == 1  # reused
+    fast = client.get(f"{url}/files/{take['audio']}?speed=2")
+    (tmp_path / "fast.wav").write_bytes(fast.content)
+    assert media.probe(tmp_path / "fast.wav")["duration"] == pytest.approx(take["duration"] / 2, abs=0.05)
     assert wait(client.post(url + "/speak", json={**ask, "take": 1}))["result"]["audio"] != take["audio"]
 
     red = make(tmp_path / "red.mp4", "-f", "lavfi", "-i", "color=red:s=640x360:r=25:d=3",

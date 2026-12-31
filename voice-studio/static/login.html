@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Voice Studio</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;min-height:100svh;display:grid;place-items:center;background:#17191f;color:#eceef2;font:16px/1.45 system-ui,-apple-system,sans-serif;padding:20px}
+form{width:min(340px,100%)}h1{font-size:24px;margin:0 0 18px}
+input,button{width:100%;font:inherit;border-radius:8px;padding:12px;margin-top:6px}
+input{background:#1f222a;color:inherit;border:1px solid #4a5060}
+button{margin-top:14px;border:0;background:#ffb454;color:#17191f;font-weight:600}
+:focus-visible{outline:2px solid #ffb454;outline-offset:2px}p{color:#ff8f80;min-height:1.45em;margin:10px 0 0}
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+<h1>Voice Studio</h1>
+<input type="text" name="username" value="voice-studio" autocomplete="username" hidden>
+<label>Password<input type="password" name="password" autocomplete="current-password" required autofocus></label>
+<button>Sign in</button>
+<p role="alert"><!--problem--></p>
+</form>
+</body>
+</html>

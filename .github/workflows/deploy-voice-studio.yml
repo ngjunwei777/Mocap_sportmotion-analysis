@@ -1,0 +1,38 @@
+name: Deploy Voice Studio
+on:
+  push:
+    branches: [main, claude/great-euler-e5veqx]
+    paths: ["voice-studio/**", ".github/workflows/deploy-voice-studio.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: deploy-voice-studio
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      VOICE_STUDIO_PASSWORD: ${{ secrets.VOICE_STUDIO_PASSWORD }}
+    steps:
+      - name: Check that the secrets are set
+        run: |
+          for name in MODAL_TOKEN_ID MODAL_TOKEN_SECRET VOICE_STUDIO_PASSWORD; do
+            if [ -z "${!name}" ]; then echo "::error::Add the repository secret $name"; missing=1; fi
+          done
+          exit ${missing:-0}
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install modal==1.7.1
+      - name: Deploy
+        working-directory: voice-studio
+        # This repository's logs are public, so keep the site address out of them.
+        run: |
+          if ! modal deploy modal_app.py > "$RUNNER_TEMP/log" 2>&1; then
+            sed -E 's#https://[^ ]*modal\.(run|com)[^ ]*#[address hidden]#g' "$RUNNER_TEMP/log" | tail -60
+            exit 1
+          fi
+          echo "Deployed. Open modal.com, then Apps, then voice-studio to find the address."

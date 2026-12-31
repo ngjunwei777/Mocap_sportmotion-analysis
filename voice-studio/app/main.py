@@ -9,29 +9,59 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import engines, media, store
+from . import auth, engines, media, store
 from .models import ID, Project, Voice
 
-HOSTS = ["127.0.0.1", "localhost"]
 MIN_SAMPLE = 6  # seconds; Chatterbox conditions on the first 6 to 10 s
 
 app = FastAPI(title="Voice Studio")
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS)
+STATIC = Path(__file__).parent.parent / "static"
 
 
 @app.middleware("http")
-async def same_origin(request: Request, call_next):
-    """There is no login, so stop other websites from driving this app."""
-    origin = request.headers.get("origin")
-    if request.method != "GET" and origin and urlparse(origin).netloc != request.headers.get("host"):
+async def guard(request: Request, call_next):
+    if not auth.PASSWORD and request.url.hostname not in auth.LOCAL_HOSTS:
+        return JSONResponse({"detail": "Set VOICE_STUDIO_PASSWORD to use this from another device."}, 400)
+    # Stop other websites from driving the app through the user's browser.
+    site, origin = request.headers.get("sec-fetch-site"), request.headers.get("origin")
+    foreign = (site not in ("same-origin", "none") if site else
+               bool(origin) and urlparse(origin).netloc != request.headers.get("host"))
+    if request.method not in ("GET", "HEAD") and foreign:
         return JSONResponse({"detail": "Cross-site request refused."}, 403)
+    if auth.PASSWORD and request.url.path != "/login" and not auth.valid_session(request.cookies.get(auth.COOKIE, "")):
+        if request.url.path.startswith("/api"):
+            return JSONResponse({"detail": "Please sign in again."}, 401)
+        return RedirectResponse("/login", 303)
     return await call_next(request)
+
+
+def login_page(problem: str = "", code: int = 200):
+    page = (STATIC / "login.html").read_text(encoding="utf-8").replace("<!--problem-->", problem)
+    return HTMLResponse(page, code, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/login")
+def show_login():
+    return login_page()
+
+
+@app.post("/login")
+def login(request: Request, password: str = Form("")):
+    if not auth.PASSWORD:
+        return RedirectResponse("/", 303)
+    if auth.locked():
+        return login_page("Too many wrong passwords. Wait a minute, then try again.", 429)
+    if not auth.check_password(password):
+        return login_page("That password is not right.", 401)
+    r = RedirectResponse("/", 303)
+    r.set_cookie(auth.COOKIE, auth.new_session(), max_age=auth.MAX_AGE, httponly=True, samesite="strict",
+                 secure=request.url.hostname not in auth.LOCAL_HOSTS)
+    return r
 
 
 @app.exception_handler(KeyError)
@@ -264,10 +294,12 @@ def export(project_id: str):
 
 
 @app.get("/api/projects/{project_id}/files/{name}")
-def project_file(project_id: str, name: str):
+def project_file(project_id: str, name: str, speed: float = Query(1, ge=0.5, le=2)):
     folder = store.project_dir(project_id)
-    if not re.fullmatch(r"[vmt]_[a-f0-9]+\.(mp4|jpg|wav)", name) or not (folder / name).is_file():
+    if not re.fullmatch(r"[vmt]_[a-f0-9]+\.(mp4|jpg|wav|m4a)", name) or not (folder / name).is_file():
         raise KeyError(name)
+    if speed != 1 and name.startswith("t_"):
+        return FileResponse(media.at_speed(folder / name, speed))
     return FileResponse(folder / name)
 
 
@@ -279,7 +311,7 @@ def export_file(project_id: str, name: str, download: bool = False):
     return FileResponse(path, filename=name if download else None)
 
 
-app.mount("/", StaticFiles(directory=Path(__file__).parent.parent / "static", html=True))
+app.mount("/", StaticFiles(directory=STATIC, html=True))
 
 
 def run():

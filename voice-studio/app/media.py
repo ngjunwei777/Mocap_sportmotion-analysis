@@ -5,9 +5,12 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import pillow_heif
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .models import SIZES, Project
+
+pillow_heif.register_heif_opener()  # iPhone photos
 
 FPS = 30
 AUDIO = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
@@ -41,6 +44,7 @@ def probe(path: Path) -> dict:
     except (KeyError, ValueError):
         raise MediaError("This file is not a video, picture or sound that ffmpeg can read.")
     return {
+        "hdr": any(s.get("color_transfer") in ("arib-std-b67", "smpte2084") for s in streams),
         "duration": duration,
         "audio": any(s["codec_type"] == "audio" for s in streams),
         "video": any(s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")
@@ -68,9 +72,26 @@ def import_take(src: Path, out: Path) -> float:
     return probe(out)["duration"]
 
 
+def at_speed(take: Path, speed: float) -> Path:
+    """The take as it will sound in the export, for the preview. Kept for next time."""
+    out = take.with_name(f"{take.stem}.x{round(speed * 100)}.wav")
+    if not out.exists():
+        with tempfile.TemporaryDirectory(dir=take.parent) as tmp:
+            part = Path(tmp) / "part.wav"
+            ffmpeg(["-i", take, "-af", f"atempo={speed}", "-c:a", "pcm_s16le", part])
+            part.replace(out)
+    return out
+
+
+def _preview_sound(src: Path) -> None:
+    """A small sound file beside the original, so phones do not download the full one to preview."""
+    ffmpeg(["-i", src, "-vn", "-c:a", "aac", "-b:a", "96k", src.with_suffix(".m4a")])
+
+
 def import_music(src: Path, out: Path, progress) -> float:
     _need_audio(src)
     ffmpeg(["-i", src, "-vn", "-ac", 2, "-ar", 48000, "-c:a", "pcm_s16le", out], probe(src)["duration"], progress)
+    _preview_sound(out)
     return probe(out)["duration"]
 
 
@@ -92,13 +113,24 @@ def import_visual(src: Path, folder: Path, stem: str, progress) -> dict:
     if not info["video"]:
         raise MediaError("There is no picture in this file.")
     out = folder / f"{stem}.mp4"
-    ffmpeg(["-i", src, "-map", "0:v:0", "-map", "0:a:0?", "-vf",
-            f"scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:"
-            f"force_divisible_by=2,fps={FPS},format=yuv420p",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", 18, "-g", FPS,
-            "-c:a", "aac", "-b:a", "192k", "-ar", 48000, "-ac", 2, "-movflags", "+faststart", out],
-           info["duration"], progress)
+    # HDR phone footage looks grey unless it is converted to standard colours.
+    sdr = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+           "zscale=t=bt709:m=bt709:r=tv," if info["hdr"] else "")
+    for colours in ([sdr, ""] if sdr else [""]):
+        try:
+            ffmpeg(["-i", src, "-map", "0:v:0", "-map", "0:a:0?", "-vf",
+                    f"scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:"
+                    f"force_divisible_by=2,fps={FPS},{colours}format=yuv420p",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", 18, "-g", FPS,
+                    "-c:a", "aac", "-b:a", "192k", "-ar", 48000, "-ac", 2, "-movflags", "+faststart", out],
+                   info["duration"], progress)
+            break
+        except MediaError:
+            if not colours:
+                raise  # otherwise try once more without converting: some files carry wrong HDR labels
     done = probe(out)
+    if done["audio"]:
+        _preview_sound(out)
     return {"file": out.name, "kind": "video", "source_duration": done["duration"],
             "length": max(done["duration"], 0.1), "has_audio": done["audio"]}
 

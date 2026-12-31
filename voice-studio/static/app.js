@@ -27,18 +27,20 @@ async function api(path, method = "GET", body) {
   let r;
   try {
     r = await fetch("/api" + path, { method, body: form ? body : body && JSON.stringify(body), headers: body && !form ? { "Content-Type": "application/json" } : {} });
-  } catch { throw Error("The Voice Studio server is not responding. Check that it is still running."); }
+  } catch { throw Object.assign(Error("Voice Studio is not responding. Check your connection and that it is still running."), { offline: true }); }
+  if (r.status === 401) { location.href = "/login"; throw Error("Please sign in again."); }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw Error(Array.isArray(data.detail) ? data.detail.map(d => d.msg).join(". ") : data.detail || `Request failed (${r.status})`);
   return data;
 }
 async function follow(job, onProgress) {
+  let misses = 0; // a locked phone drops its connection while the job carries on
   for (;;) {
     if (job.state === "done") return job.result;
     if (job.state === "failed") throw Error(job.message);
     onProgress?.(job);
     await new Promise(r => setTimeout(r, 400));
-    job = await api("/jobs/" + job.id);
+    try { job = await api("/jobs/" + job.id); misses = 0; } catch (e) { if (!e.offline || ++misses > 40) throw e; await new Promise(r => setTimeout(r, 1500)); }
   }
 }
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
@@ -165,6 +167,7 @@ function makeVoiceForm() {
   const setSample = (blob, name) => { sampleFile = { blob, name }; audio.src = URL.createObjectURL(blob); audio.hidden = false; state.textContent = name; };
   const rec = h("button", { type: "button", onclick: guard(async () => {
     if (recorder) return recorder.stop();
+    pause(); if (navigator.audioSession) navigator.audioSession.type = "auto";
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false } }); }
     catch { throw Error("The microphone is not available. Allow it in your browser, or choose a file instead."); }
@@ -386,39 +389,69 @@ $("#ruler").onpointerdown = e => {
 $("#zoom").oninput = drawTimeline; addEventListener("resize", () => P && drawTimeline());
 
 // ---------- preview ----------
-const nodes = new Map(); // media element per clip, line and music track
+// Pictures come from page elements; all sound goes through Web Audio, because iPhones ignore
+// the volume of media elements and refuse to start several of them from one tap.
+const nodes = new Map(), sounds = new Map();
+let ctx = null, sources = [], plan = "", starting = 0, replan;
 function syncStage() {
   const [w, hh] = SIZE[P.aspect], stage = $("#stage"), c = P.captions;
   stage.style.setProperty("--w", w); stage.style.setProperty("--h", hh); stage.style.background = P.background;
   $("#tag").hidden = !P.disclosure;
   Object.assign($("#caption").style, { top: c.position + "%", fontSize: c.size + "cqh", color: c.color }); $("#caption").classList.toggle("box", c.box);
-  const want = new Map([...P.visuals.map(v => [v.id, v.file, v.kind]), ...P.segments.filter(s => s.audio).map(s => [s.id, s.audio, "audio"]), ...(P.music ? [["music", P.music.file, "audio"]] : [])].map(x => [x[0], x]));
-  for (const [id, el] of nodes) if (!want.has(id) || el.dataset.file !== want.get(id)[1]) { el.pause?.(); el.remove(); nodes.delete(id); }
-  for (const [id, file, kind] of want.values()) if (!nodes.has(id)) {
-    const el = h(kind === "image" ? "img" : kind, { src: fileURL(file), preload: "auto", playsInline: true, alt: "" });
-    el.dataset.file = file; if (id === "music") el.loop = true; nodes.set(id, el); if (kind !== "audio") $("#clips").append(el);
+  const want = new Map(P.visuals.map(v => [v.id, v]));
+  for (const [id, el] of nodes) if (!want.has(id)) { el.pause?.(); el.remove(); nodes.delete(id); }
+  for (const v of P.visuals) {
+    if (!nodes.has(v.id)) {
+      // "#t=" makes Safari show the first frame before anything has played.
+      const el = v.kind === "image" ? h("img", { src: fileURL(v.file), alt: "" }) : h("video", { src: fileURL(v.file) + "#t=0.001", preload: "auto", playsInline: true, muted: true });
+      nodes.set(v.id, el); $("#clips").append(el);
+    }
+    nodes.get(v.id).style.objectFit = P.fit;
   }
-  for (const v of P.visuals) nodes.get(v.id).style.objectFit = P.fit;
+  if ((playing || starting) && JSON.stringify(soundPlan()) !== plan) { clearTimeout(replan); replan = setTimeout(() => (playing || starting) && play(), 200); }
 }
-function follower(el, on, at, rate, volume) {
-  if (!on) { if (!el.paused) el.pause(); return; }
-  el.volume = clamp(volume, 0, 1); if (el.playbackRate !== rate) el.playbackRate = rate;
-  if (Math.abs(el.currentTime - at) > (playing ? 0.2 : 0.02) && !el.seeking) el.currentTime = at;
-  if (playing && el.paused) el.play().catch(() => {}); else if (!playing && !el.paused) el.pause();
+function soundPlan() {
+  const out = []; let at = 0;
+  for (const v of P.visuals) { if (v.has_audio && v.volume) out.push({ url: fileURL(v.file.replace(".mp4", ".m4a")), at, from: v.trim, length: v.length, gain: v.volume }); at += v.length; }
+  for (const s of P.segments) if (s.audio) out.push({ url: fileURL(s.audio) + (s.speed === 1 ? "" : "?speed=" + s.speed), at: s.start, from: 0, length: segLen(s), gain: s.volume, voice: true });
+  if (P.music) out.push({ url: fileURL(P.music.file.replace(".wav", ".m4a")), at: 0, from: 0, length: total(), gain: P.music.volume, music: true, duck: P.music.duck });
+  return out;
+}
+function loadSound(url) {
+  if (!sounds.has(url)) sounds.set(url, fetch(url).then(r => { if (!r.ok) throw Error(); return r.arrayBuffer(); }).then(b => ctx.decodeAudioData(b)).catch(() => { sounds.delete(url); throw Error("Some sound could not be loaded. Check your connection and press Play again."); }));
+  return sounds.get(url);
+}
+function silence() { for (const s of sources) try { s.stop(); } catch {} sources = []; }
+function schedule(items, buffers) {
+  const t0 = ctx.currentTime + 0.06; clock0 = t0 - time;
+  items.forEach((x, i) => {
+    const late = Math.max(0, time - x.at), left = x.length - late; if (left <= 0) return;
+    const src = ctx.createBufferSource(), gain = ctx.createGain(), begin = clock0 + x.at + late, buffer = buffers[i];
+    src.buffer = buffer; src.connect(gain).connect(ctx.destination); gain.gain.setValueAtTime(x.gain, t0);
+    if (x.music) {
+      src.loop = true;
+      if (x.duck) for (const v of items.filter(v => v.voice && v.at + v.length > time)) { // roughly what the export's compressor does
+        gain.gain.setTargetAtTime(x.gain * 0.3, Math.max(t0, clock0 + v.at), 0.03); gain.gain.setTargetAtTime(x.gain, Math.max(t0, clock0 + v.at + v.length), 0.2);
+      }
+    }
+    src.start(begin, x.music ? late % buffer.duration : x.from + late); src.stop(begin + left); sources.push(src);
+  });
 }
 function paint() {
-  let at = 0, words = "", speaking = false;
+  let at = 0, words = "";
   for (const v of P.visuals) {
     const el = nodes.get(v.id), on = time >= at && time < at + v.length; el.classList.toggle("on", on);
-    if (v.kind === "video") follower(el, on, v.trim + time - at, 1, v.volume);
+    if (v.kind === "video") {
+      const want = v.trim + time - at;
+      if (on && Math.abs(el.currentTime - want) > (playing ? 0.2 : 0.02) && !el.seeking) el.currentTime = want;
+      if (on && playing && el.paused) el.play().catch(() => {}); else if (!(on && playing) && !el.paused) el.pause();
+    }
     at += v.length;
   }
   for (const s of P.segments) {
-    if (!s.audio) continue;
-    const t = time - s.start, on = t >= 0 && t < segLen(s); follower(nodes.get(s.id), on, t * s.speed, s.speed, s.volume);
-    if (on) { speaking = true; const f = t / segLen(s), c = captionChunks(s.text, P.captions.style).find(c => f >= c[1] && f < c[2]); if (c) words = c[0]; }
+    const f = (time - s.start) / segLen(s);
+    if (s.audio && f >= 0 && f < 1) { const c = captionChunks(s.text, P.captions.style).find(c => f >= c[1] && f < c[2]); if (c) words = c[0]; }
   }
-  if (P.music) { const el = nodes.get("music"); follower(el, time < total(), el.duration ? time % el.duration : 0, 1, P.music.volume * (speaking && P.music.duck ? 0.3 : 1)); }
   const span = $("#caption span"); words = P.captions.enabled ? words : ""; if (span.textContent !== words) span.textContent = words;
   $("#caption").style.visibility = words ? "visible" : "hidden"; movePlayhead();
 }
@@ -435,14 +468,29 @@ function captionChunks(text, style) {
   const len = s => [...s].length, size = groups.reduce((a, g) => a + len(g), 0); let at = 0;
   return groups.map(g => { const c = [g.trim(), at / size, (at + len(g)) / size]; at += len(g); return c; }).filter(c => c[0]);
 }
-function loop() { if (!playing) return; time = (performance.now() - clock0) / 1000; if (time >= total()) { time = total(); pause(); } paint(); requestAnimationFrame(loop); }
-function play() { if (!total()) return toast("Nothing to play yet. Generate a line or add a clip."); if (time >= total() - 0.05) time = 0; playing = true; clock0 = performance.now() - time * 1000; $("#play").textContent = "Pause"; loop(); }
-function pause() { playing = false; $("#play").textContent = "Play"; if (P) paint(); }
-function seek(t) { time = clamp(t, 0, total()); clock0 = performance.now() - time * 1000; paint(); }
-$("#play").onclick = () => playing ? pause() : play(); $("#toStart").onclick = () => seek(0);
+function loop() { if (!playing) return; time = Math.max(0, ctx.currentTime - clock0); if (time >= total()) { time = total(); pause(); return; } paint(); requestAnimationFrame(loop); }
+async function play() {
+  if (!total()) return toast("Nothing to play yet. Generate a line or add a clip.");
+  if (time >= total() - 0.05) time = 0;
+  // Everything a phone only allows during a tap has to happen before the first await.
+  if (navigator.audioSession) navigator.audioSession.type = "playback"; // play even with the silent switch on
+  if (!ctx) { ctx = new AudioContext(); ctx.onstatechange = () => { if (ctx.state !== "running" && playing) pause(); }; }
+  const awake = ctx.resume();
+  for (const el of nodes.values()) if (el.tagName === "VIDEO" && el.paused) el.play().catch(() => {});
+  playing = false; silence(); const run = starting = Date.now() + Math.random(), items = soundPlan(); plan = JSON.stringify(items);
+  $("#play").textContent = "Loading…";
+  try {
+    const buffers = await Promise.all(items.map(x => loadSound(x.url))); await awake;
+    if (run !== starting) return;
+    starting = 0; schedule(items, buffers); playing = true; $("#play").textContent = "Pause"; loop();
+  } catch (e) { if (run === starting) { pause(); toast(e.message); } }
+}
+function pause() { playing = false; starting = 0; silence(); $("#play").textContent = "Play"; if (P) paint(); }
+function seek(t) { time = clamp(t, 0, total()); if (playing) { clearTimeout(replan); playing = false; silence(); starting = 1; replan = setTimeout(() => starting && play(), 150); } paint(); }
+$("#play").onclick = () => playing || starting ? pause() : play(); $("#toStart").onclick = () => seek(0);
 addEventListener("keydown", e => {
   if (e.target.matches("input,textarea,select") || $("#dialog").open) return;
-  if (e.code === "Space" && !e.target.matches("button,summary")) { e.preventDefault(); playing ? pause() : play(); }
+  if (e.code === "Space" && !e.target.matches("button,summary")) { e.preventDefault(); playing || starting ? pause() : play(); }
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); }
 });
 
@@ -461,6 +509,11 @@ $("#export").onclick = guard(async () => {
       h("div", { className: "row" }, dl(r.video, "Download video", "primary"), dl(r.voice, "Voice only (WAV)"), dl(r.captions, "Captions (SRT)")),
       h("p", { className: "dim" }, "Use the WAV and SRT to keep editing in CapCut, Premiere or DaVinci Resolve."), h("button", { onclick: () => d.close() }, "Close"));
     if (!d.open) d.showModal();
+    // On a phone, the share sheet is the way into Photos and Instagram. The file has to be ready before the tap.
+    if (matchMedia("(pointer: coarse)").matches && navigator.canShare) {
+      const file = new File([await (await fetch(url(r.video))).blob()], r.video, { type: "video/mp4" });
+      if (navigator.canShare({ files: [file] })) d.querySelector(".row").prepend(h("button", { className: "primary", onclick: () => navigator.share({ files: [file] }).catch(e => { if (e.name !== "AbortError") toast("Sharing did not work. Use Download video instead."); }) }, "Save or share"));
+    }
   } catch (e) { d.close(); throw e; }
 });
 addEventListener("beforeunload", e => { if (saveTimer) e.preventDefault(); });
